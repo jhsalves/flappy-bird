@@ -7,12 +7,42 @@
 <title>SKYFEATHER - Three Realms</title>
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
-html,body{width:100%;height:100%;overflow:hidden;background:#05060c}
-body{display:flex;align-items:center;justify-content:center;touch-action:none;
+html,body{width:100%;height:100%;overflow:hidden;background:#05060c;overscroll-behavior:none}
+body{
+  font-family:'Trebuchet MS','Segoe UI',system-ui,-apple-system,'Helvetica Neue',Arial,sans-serif;
   -webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;
-  font-family:'Trebuchet MS','Segoe UI',system-ui,-apple-system,'Helvetica Neue',Arial,sans-serif}
-#stage{position:relative;line-height:0}
-canvas{display:block;background:#000}
+  -webkit-touch-callout:none;
+}
+/* ---- full-viewport game container ------------------------------------
+   Fills the dynamic viewport (100dvh/100dvw with 100vh fallback), keeps
+   clear of notches / navigation bars via safe-area insets and paints a
+   decorative letterbox behind the canvas. The whole container is the
+   gameplay touch surface. */
+#stage{
+  position:fixed;top:0;left:0;
+  width:100vw;height:100vh;
+  width:100dvw;height:100dvh;
+  overflow:hidden;
+  touch-action:none;
+  -webkit-user-select:none;user-select:none;
+  -webkit-touch-callout:none;
+  -webkit-tap-highlight-color:transparent;
+  padding-top:env(safe-area-inset-top,0px);
+  padding-right:env(safe-area-inset-right,0px);
+  padding-bottom:env(safe-area-inset-bottom,0px);
+  padding-left:env(safe-area-inset-left,0px);
+  background:
+    radial-gradient(120% 95% at 50% 42%, rgba(0,0,0,0) 55%, rgba(0,0,0,0.45) 100%),
+    linear-gradient(180deg, var(--lb-top,#131c33) 0%, var(--lb-bot,#05060c) 100%);
+}
+#stage:fullscreen,#stage:-webkit-full-screen{
+  top:0;left:0;right:0;bottom:0;width:100%;height:100%;
+}
+/* centres the canvas inside the safe area without stretching it */
+#fit{width:100%;height:100%;display:flex;align-items:center;justify-content:center;
+  line-height:0;position:relative}
+canvas{display:block;background:#000;flex:0 0 auto}
+/* ---- name entry stays fully interactive (keyboard, selection) -------- */
 #nameInput{
   position:fixed;display:none;z-index:20;
   margin:0;padding:0 10px;box-sizing:border-box;
@@ -21,13 +51,50 @@ canvas{display:block;background:#000}
   font-family:'Trebuchet MS','Segoe UI',system-ui,-apple-system,'Helvetica Neue',Arial,sans-serif;
   font-weight:700;letter-spacing:1px;text-transform:uppercase;
   caret-color:#ffd24a;
+  touch-action:auto;-webkit-user-select:text;user-select:text;-webkit-touch-callout:default;
 }
 #nameInput:focus{border-color:#ffd24a;background:rgba(16,23,51,0.96)}
 #nameInput::placeholder{color:#5a6a90}
+/* ---- portrait recommendation (dismissible, never blocks play) -------- */
+#rotateHint{
+  position:absolute;top:10px;left:50%;transform:translateX(-50%);
+  display:flex;align-items:center;gap:9px;
+  max-width:calc(100% - 24px);
+  padding:8px 12px;border-radius:14px;
+  background:rgba(10,16,34,0.92);border:1px solid #4a5a80;
+  box-shadow:0 6px 22px rgba(0,0,0,0.5);
+  color:#ffe9a8;font-size:13px;line-height:1.25;z-index:30;
+}
+#rotateHint.rh-hidden{display:none}
+.rh-phone{
+  position:relative;flex:0 0 auto;width:15px;height:25px;
+  border:2px solid #8fe0ff;border-radius:3px;
+  animation:rhRot 2.6s ease-in-out infinite;
+}
+.rh-phone::after{
+  content:'';position:absolute;left:50%;bottom:2px;transform:translateX(-50%);
+  width:5px;height:2px;border-radius:1px;background:#8fe0ff;
+}
+@keyframes rhRot{0%,28%{transform:rotate(0deg)}58%,86%{transform:rotate(90deg)}100%{transform:rotate(0deg)}}
+.rh-x{
+  flex:0 0 auto;margin-left:2px;padding:2px 7px;border:0;border-radius:8px;
+  background:rgba(143,224,255,0.12);color:#8fe0ff;font-size:14px;line-height:1.2;
+  cursor:pointer;-webkit-appearance:none;appearance:none;
+}
+.rh-x:active{background:rgba(143,224,255,0.3)}
 </style>
 </head>
 <body>
-<div id="stage"><canvas id="cv" width="480" height="270"></canvas></div>
+<div id="stage">
+  <div id="fit">
+    <canvas id="cv" width="480" height="270"></canvas>
+    <div id="rotateHint" class="rh-hidden" role="status">
+      <span class="rh-phone" aria-hidden="true"></span>
+      <span class="rh-text">Gire o celular para uma experiência melhor.</span>
+      <button class="rh-x" type="button" aria-label="Dispensar">✕</button>
+    </div>
+  </div>
+</div>
 <script>
 "use strict";
 /* ==========================================================================
@@ -205,7 +272,8 @@ function drawTextWrap(g, str, x, y, maxW, scale, color, shadow, lh){
 const SAVE_KEY = 'skyfeather_save_v1';
 function defaultSave(){
   return { unlocked:1, best:[0,0,0,0], bestTime:[0,0,0,0], global:0,
-    settings:{ music:0.55, sfx:0.8, reduced:false, quality:'high' }, finished:false,
+    settings:{ music:0.55, sfx:0.8, reduced:false, quality:'high', autoFullscreen:true },
+    finished:false,
     name:'', campaignDone:false, eggSeen:false };
 }
 let SAVE = defaultSave();
@@ -225,6 +293,7 @@ function loadSave(){
     st.music = clamp(+st.music||0, 0, 1);
     st.sfx   = clamp(+st.sfx||0, 0, 1);
     st.reduced = !!st.reduced;
+    st.autoFullscreen = st.autoFullscreen!==false;
     st.quality = (st.quality==='low'||st.quality==='ultra') ? st.quality : 'high';
     return {
       unlocked: clamp(o.unlocked|0, 1, NW),
@@ -7852,6 +7921,7 @@ class Game {
     this._fpsLowT=0; this._fpsHighT=0;
     this.keys=new Set();
     this.pointers=new Map();
+    this.touchState={up:0,left:0,right:0};
     this.touchBtns=[];
     this.touch=('ontouchstart' in window)||(navigator.maxTouchPoints>0);
     this.cine=null;
@@ -7865,22 +7935,55 @@ class Game {
     this.resultsT=0;
     this.eggT=0;
     this.victoryCommitted=false;
+    /* --- mobile / fullscreen state --- */
+    this.stage=document.getElementById('stage');
+    this.fit=document.getElementById('fit');
+    this.rotateHint=document.getElementById('rotateHint');
+    this.rotateDismissed=false;
+    this.isFs=false;                 /* currently in true fullscreen?      */
+    this.fsUserExit=false;           /* player bailed out: don't force back */
+    this.fsBtn={x:VW-46,y:28,w:38,h:20};  /* menu/pause fullscreen toggle */
+    this._lastOrient=this._orientNow();
     this.mkNameInput();
     this.bindInput();
     this.resize();
+    this.updateLetterbox();
+    this.updateRotateHint();
     window.addEventListener('resize',()=>this.resize());
     document.addEventListener('visibilitychange',()=>{
       if(document.hidden){
-        this.keys.clear();
-        this.pointers.clear();
-        this.syncTouch();
-        AUDIO.thrustOff();
+        this.clearInput();
         if(this.state==='playing') this.setState('paused');
       }
     });
-    window.addEventListener('blur',()=>{
-      this.keys.clear(); this.pointers.clear(); this.syncTouch(); AUDIO.thrustOff();
-    });
+    window.addEventListener('blur',()=>this.clearInput());
+    /* fullscreen changes: re-measure, refresh input state, try landscape */
+    const onFsChange=()=>this.onFullscreenChange();
+    document.addEventListener('fullscreenchange',onFsChange);
+    document.addEventListener('webkitfullscreenchange',onFsChange);
+    /* orientation changes: re-measure and pause safely when it flips */
+    const onOrient=()=>this.onOrientationChange();
+    window.addEventListener('orientationchange',onOrient);
+    try{
+      if(screen.orientation&&screen.orientation.addEventListener)
+        screen.orientation.addEventListener('change',onOrient);
+    }catch(e){}
+    /* keep the name field reachable when the mobile keyboard opens */
+    try{
+      if(window.visualViewport)
+        window.visualViewport.addEventListener('resize',()=>{
+          if(this.state==='nameentry') this.placeNameInput();
+        });
+    }catch(e){}
+  }
+  _orientNow(){ return (window.innerHeight>window.innerWidth)?'portrait':'landscape'; }
+  /* wipes every held input so nothing can stay stuck after a context loss */
+  clearInput(){
+    this.keys.clear();
+    this.pointers.clear();
+    this.ptr.down=false; this.ptr.drag=null;
+    this.syncTouch();
+    AUDIO.thrustOff();
   }
   mkNameInput(){
     const i=document.createElement('input');
@@ -7892,8 +7995,18 @@ class Game {
       if(e.key==='Enter'){ e.preventDefault(); this.confirmName(); }
       else if(e.key==='Escape'){ e.preventDefault(); i.blur(); }
     });
-    document.body.appendChild(i);
+    /* lives inside the game container so it stays visible in fullscreen */
+    (this.stage||document.body).appendChild(i);
     this.nameInput=i;
+    /* portrait recommendation: dismissible, never blocks gameplay */
+    if(this.rotateHint){
+      const x=this.rotateHint.querySelector('.rh-x');
+      if(x) x.addEventListener('click',(e)=>{
+        e.stopPropagation();
+        this.rotateDismissed=true;
+        this.updateRotateHint();
+      });
+    }
   }
   placeNameInput(){
     const i=this.nameInput;
@@ -7901,16 +8014,34 @@ class Game {
     if(this.state!=='nameentry'){ i.style.display='none'; return; }
     const r=this.cv.getBoundingClientRect();
     const sx=r.width/VW, sy=r.height/VH;
+    const w=Math.round(216*sx);
+    const h=Math.round(26*sy);
+    let left=Math.round(r.left+132*sx);
+    let top =Math.round(r.top +128*sy);
+    /* keep the field on-screen when the mobile keyboard shrinks the
+       visual viewport (landscape/portrait phones) */
+    const vv=window.visualViewport;
+    if(vv&&vv.height>0){
+      const maxTop=vv.height-h-8;
+      if(top>maxTop) top=Math.max(8,maxTop);
+      const maxLeft=vv.width-w-8;
+      if(left>maxLeft) left=Math.max(8,maxLeft);
+    }
     i.style.display='block';
-    i.style.left=Math.round(r.left+132*sx)+'px';
-    i.style.top =Math.round(r.top +128*sy)+'px';
-    i.style.width =Math.round(216*sx)+'px';
-    i.style.height=Math.round(26*sy)+'px';
+    i.style.left=left+'px';
+    i.style.top =top+'px';
+    i.style.width =w+'px';
+    i.style.height=h+'px';
     i.style.fontSize=Math.max(10,Math.round(11*sy))+'px';
     i.style.borderWidth=Math.max(1,Math.round(2*sy))+'px';
   }
   resize(){
-    const cw=window.innerWidth, ch=window.innerHeight;
+    /* measure the safe-area-adjusted playfield container (falls back to the
+       raw viewport when the container is not available) */
+    let cw=window.innerWidth, ch=window.innerHeight;
+    if(this.fit&&this.fit.clientWidth>0&&this.fit.clientHeight>0){
+      cw=this.fit.clientWidth; ch=this.fit.clientHeight;
+    }
     /* fractional scale is fine now that rendering is vector-based:
        the backing store is quantised in applyRenderScale instead */
     const s=Math.min(cw/VW,ch/VH);
@@ -7919,6 +8050,106 @@ class Game {
     this.cv.style.height=Math.round(VH*s)+'px';
     this.applyRenderScale();
     this.placeNameInput();
+    this.updateRotateHint();
+  }
+  /* ------------------------- fullscreen -------------------------------
+     Requested synchronously inside the user-interaction handler that
+     starts the adventure / confirms the mission, so the browser keeps the
+     gesture "transient activation". Every API is feature-detected and any
+     rejection is swallowed: fullscreen failure must never block gameplay.
+     When true fullscreen is unavailable the immersive viewport-filling
+     layout above is already the fallback. */
+  _fsElement(){
+    return document.fullscreenElement||document.webkitFullscreenElement||
+           document.msFullscreenElement||null;
+  }
+  requestGameFullscreen(auto){
+    if(auto&&(!SAVE.settings.autoFullscreen||this.fsUserExit)) return;
+    const el=this.stage;
+    if(!el||this._fsElement()) return;
+    const req=el.requestFullscreen||el.webkitRequestFullscreen||el.msRequestFullscreen;
+    if(typeof req!=='function') return;   /* unsupported -> immersive fallback */
+    try{
+      const p=req.call(el,{navigationUI:'hide'});
+      if(p&&typeof p.catch==='function') p.catch(()=>{});
+    }catch(e){}
+  }
+  toggleFullscreen(){
+    if(this._fsElement()){
+      const ex=document.exitFullscreen||document.webkitExitFullscreen||
+               document.msExitFullscreen;
+      if(typeof ex==='function'){
+        try{ const p=ex.call(document); if(p&&typeof p.catch==='function') p.catch(()=>{}); }
+        catch(e){}
+      }
+    }else{
+      this.requestGameFullscreen(false);  /* manual toggle ignores the setting */
+    }
+  }
+  tryLockLandscape(){
+    try{
+      const so=screen.orientation;
+      if(so&&typeof so.lock==='function'){
+        const p=so.lock('landscape');
+        if(p&&typeof p.catch==='function') p.catch(()=>{});
+      }
+    }catch(e){}
+  }
+  onFullscreenChange(){
+    const was=this.isFs;
+    this.isFs=!!this._fsElement();
+    if(this.isFs){
+      this.fsUserExit=false;
+      this.tryLockLandscape();
+    }else if(was){
+      /* the player left fullscreen on purpose: never force them back in
+         during this run (the toggle button can always re-enter) */
+      this.fsUserExit=true;
+    }
+    /* re-measure and drop any held input so nothing stays stuck */
+    this.clearInput();
+    this.resize();
+  }
+  onOrientationChange(){
+    /* safety first: drop every held input and pause active gameplay right
+       away, so a rotation can never cause an unavoidable death while the
+       browser settles the new viewport metrics */
+    this.clearInput();
+    if(this.state==='playing') this.setState('paused');
+    const o=this._orientNow();
+    if(o!==this._lastOrient) this._lastOrient=o;
+    clearTimeout(this._orientT);
+    this._orientT=setTimeout(()=>{ this.resize(); this.updateRotateHint(); },90);
+  }
+  /* decorative letterbox tint follows the current world's palette */
+  updateLetterbox(){
+    const st=this.stage;
+    if(!st||!st.style||!st.style.setProperty) return;
+    let top='#131c33', bot='#05060c';
+    const wr=this.wr;
+    const inGame=(this.state==='playing'||this.state==='paused'||
+                  this.state==='worldintro'||this.state==='gameover'||
+                  this.state==='worldclear');
+    if(inGame&&wr&&wr.cfg&&wr.cfg.sky){
+      const sky=wr.cfg.sky;
+      top=mixHex(sky[0],'#000000',0.55);
+      bot=mixHex(sky[sky.length-1],'#000000',0.86);
+    }else if(this.state==='menu'||this.state==='worldselect'){
+      const sky=WORLDS[this.menuWi||0].sky;
+      top=mixHex(sky[0],'#000000',0.62);
+      bot=mixHex(sky[sky.length-1],'#000000',0.88);
+    }
+    st.style.setProperty('--lb-top',top);
+    st.style.setProperty('--lb-bot',bot);
+  }
+  updateRotateHint(){
+    const el=this.rotateHint;
+    if(!el) return;
+    const portrait=window.innerHeight>window.innerWidth;
+    const preGame=(this.state==='menu'||this.state==='worldselect'||
+                   this.state==='settings'||this.state==='nameentry');
+    const show=this.touch&&portrait&&preGame&&!this.rotateDismissed;
+    el.classList.toggle('rh-hidden',!show);
   }
   /* Choose the backing-store resolution from display size, device pixel
      ratio, the graphics quality preset and a pixel budget. Rendering stays
@@ -7955,7 +8186,7 @@ class Game {
     this.state=s;
     this.buttons=[]; this.sliders=[];
     this.clearT=0; this.overT=0; this.campaignT=0;
-    if(s==='menu') this.buildMenu();
+    if(s==='menu'){ this.fsUserExit=false; this.buildMenu(); }  /* fresh start: auto-FS allowed again */
     else if(s==='worldselect') this.buildWorldSelect();
     else if(s==='settings') this.buildSettings();
     else if(s==='gameover') this.buildGameOver();
@@ -7965,11 +8196,17 @@ class Game {
     else if(s==='paused') this.buildPaused();
     else if(s==='nameentry') this.buildNameEntry();
     this.placeNameInput();
+    this.updateLetterbox();
+    this.updateRotateHint();
     if(s!=='playing' && s!=='paused'){ AUDIO.thrustOff(); this.keys.clear(); }
   }
   buildMenu(){
     const cx=VW/2;
-    this.buttons.push({x:cx-88,y:104,w:176,h:22,label:'START ADVENTURE',act:()=>this.beginCampaign()});
+    this.buttons.push({x:cx-88,y:104,w:176,h:22,label:'START ADVENTURE',act:()=>{
+      /* fullscreen must be requested synchronously inside this user gesture */
+      this.requestGameFullscreen(true);
+      this.beginCampaign();
+    }});
     this.buttons.push({x:cx-88,y:130,w:176,h:22,label:'WORLD SELECT',act:()=>this.setState('worldselect')});
     this.buttons.push({x:cx-88,y:156,w:176,h:22,label:'SETTINGS',act:()=>this.setState('settings')});
     if(SAVE.eggSeen && SAVE.name){
@@ -7991,14 +8228,14 @@ class Game {
     this.buttons.push({x:VW/2-60,y:234,w:120,h:20,label:'BACK',act:()=>{ AUDIO.uiBack(); this.setState('menu'); }});
   }
   buildSettings(){
-    this.sliders.push(new Slider(150,60,180,'MUSIC',()=>SAVE.settings.music,v=>{
+    this.sliders.push(new Slider(150,56,180,'MUSIC',()=>SAVE.settings.music,v=>{
       SAVE.settings.music=v; AUDIO.setMusicVol(v); writeSave();
     }));
-    this.sliders.push(new Slider(150,86,180,'SOUND',()=>SAVE.settings.sfx,v=>{
+    this.sliders.push(new Slider(150,80,180,'SOUND',()=>SAVE.settings.sfx,v=>{
       SAVE.settings.sfx=v; AUDIO.setSfxVol(v); writeSave();
     }));
     const qLabel=()=> 'GRAPHICS: '+({low:'LOW',high:'HIGH',ultra:'ULTRA'}[SAVE.settings.quality]||'HIGH');
-    this.buttons.push({x:150,y:112,w:180,h:20,label:qLabel(),
+    this.buttons.push({x:150,y:102,w:180,h:19,label:qLabel(),
       act:()=>{
         const order=['low','high','ultra'];
         const i=order.indexOf(SAVE.settings.quality);
@@ -8010,13 +8247,20 @@ class Game {
         /* rebuild the button label in place */
         this.buttons[0].label=qLabel();
       }});
-    this.buttons.push({x:150,y:138,w:180,h:20,label:'REDUCED EFFECTS: '+(SAVE.settings.reduced?'ON':'OFF'),
+    const afLabel=()=> 'AUTO FULLSCREEN: '+(SAVE.settings.autoFullscreen?'ON':'OFF');
+    this.buttons.push({x:150,y:125,w:180,h:19,label:afLabel(),
+      act:()=>{
+        SAVE.settings.autoFullscreen=!SAVE.settings.autoFullscreen;
+        writeSave(); AUDIO.ui();
+        this.buttons[1].label=afLabel();
+      }});
+    this.buttons.push({x:150,y:148,w:180,h:19,label:'REDUCED EFFECTS: '+(SAVE.settings.reduced?'ON':'OFF'),
       act:()=>{ SAVE.settings.reduced=!SAVE.settings.reduced; writeSave(); AUDIO.ui(); }});
-    this.buttons.push({x:150,y:164,w:180,h:20,label:'CHANGE PLAYER NAME',
+    this.buttons.push({x:150,y:171,w:180,h:19,label:'CHANGE PLAYER NAME',
       act:()=>{ AUDIO.ui(); this.setState('nameentry'); this.nameEntryFrom='settings'; }});
-    this.buttons.push({x:150,y:190,w:180,h:20,label:'RESET PROGRESS',
+    this.buttons.push({x:150,y:194,w:180,h:19,label:'RESET PROGRESS',
       act:()=>{ SAVE=defaultSave(); writeSave(); AUDIO.ui(); }});
-    this.buttons.push({x:VW/2-60,y:216,w:120,h:20,label:'BACK',act:()=>{ AUDIO.uiBack(); this.setState('menu'); }});
+    this.buttons.push({x:VW/2-60,y:217,w:120,h:19,label:'BACK',act:()=>{ AUDIO.uiBack(); this.setState('menu'); }});
   }
   buildGameOver(){
     this.buttons.push({x:VW/2-140,y:176,w:132,h:22,label:'RETRY',act:()=>this.startWorld(this.worldIdx,true)});
@@ -8109,6 +8353,8 @@ class Game {
      rocket thrust. */
   confirmWorldIntro(){
     if(this.state!=='worldintro' || this.introOut>0) return;
+    /* synchronous with the confirming tap/keypress: keep the user gesture */
+    this.requestGameFullscreen(true);
     AUDIO.ui();
     this.introOut=1e-4;
     this.keys.clear();
@@ -8137,6 +8383,12 @@ class Game {
     return 'SOBREVIVA '+WORLDS[i].dur+'S E ALCANCE O PORTAL';
   }
   controlsFor(i){
+    if(this.touch){
+      if(i===3) return ['SEGURE ↑ OU TOQUE NA TELA PARA SUBIR',
+                        'SEGURE ← / → PARA MOVER DE LADO',
+                        'DOIS DEDOS: UM DE LADO, OUTRO NA TELA'];
+      return ['TOQUE EM QUALQUER LUGAR DA TELA PARA SUBIR'];
+    }
     if(i===3) return ['W / ↑ / ESPAÇO — SUBIR',
                       'A / ← — MOVER PARA A ESQUERDA',
                       'D / → — MOVER PARA A DIREITA',
@@ -8230,12 +8482,15 @@ class Game {
   }
   bindInput(){
     const cv=this.cv;
+    const stage=this.stage||cv;
     const pos=(e)=>{
       const r=cv.getBoundingClientRect();
       const t=(e.touches&&e.touches[0])||(e.changedTouches&&e.changedTouches[0])||e;
       return { x:(t.clientX-r.left)/r.width*VW, y:(t.clientY-r.top)/r.height*VH };
     };
     const pid=(e)=> (e.pointerId===undefined)?'mouse':e.pointerId;
+    /* interactive DOM controls consume their own input and never flap */
+    const interactive=(t)=> !!(t&&t.closest&&t.closest('input,textarea,select,button,a,[contenteditable="true"]'));
     const btnAt=(x,y)=>{
       for(let i=0;i<this.touchBtns.length;i++){
         const b=this.touchBtns[i];
@@ -8248,13 +8503,23 @@ class Game {
       return null;
     };
     const down=(e)=>{
+      if(interactive(e.target)) return;   /* name field / hint button etc. */
       e.preventDefault();
       AUDIO.init(); AUDIO.resume();
       const p=pos(e);
       this.ptr.x=p.x; this.ptr.y=p.y; this.ptr.down=true;
       const id=pid(e);
       const bid=btnAt(p.x,p.y);
-      this.pointers.set(id,{x:p.x,y:p.y,btn:bid});
+      /* World 4: holding ANY non-interactive gameplay region = upward
+         thrust. Tracked per pointerId so multi-touch works and releasing
+         one finger never cancels another's control. */
+      const env=(!bid && this.state==='playing' && this.wr &&
+                 this.wr.bird.mode==='rocket');
+      this.pointers.set(id,{x:p.x,y:p.y,btn:bid,env:env});
+      /* capture so move/up keep arriving even if the finger leaves the box */
+      if(e.pointerId!==undefined){
+        try{ stage.setPointerCapture(e.pointerId); }catch(err){}
+      }
       this.syncTouch();
       if(bid) return;
       this.onPress(p.x,p.y);
@@ -8269,15 +8534,28 @@ class Game {
     const up=(e)=>{
       this.pointers.delete(pid(e));
       this.ptr.down=false; this.ptr.drag=null;
+      if(e&&e.pointerId!==undefined){
+        try{ stage.releasePointerCapture(e.pointerId); }catch(err){}
+      }
       this.syncTouch();
       if(e) e.preventDefault();
     };
-    cv.addEventListener('pointerdown',down);
-    cv.addEventListener('pointermove',move);
+    /* unified full-viewport gameplay input: the whole game container is the
+       touch surface, not just the canvas. Pointer events are the single
+       source of truth — no overlapping touch/mouse/click flap handlers. */
+    stage.addEventListener('pointerdown',down);
+    stage.addEventListener('pointermove',move);
     window.addEventListener('pointerup',up);
     window.addEventListener('pointercancel',up);
-    cv.addEventListener('touchstart',e=>{e.preventDefault();},{passive:false});
-    cv.addEventListener('contextmenu',e=>e.preventDefault());
+    window.addEventListener('lostpointercapture',up);
+    stage.addEventListener('touchstart',(e)=>{
+      if(interactive(e.target)) return;
+      e.preventDefault();
+    },{passive:false});
+    stage.addEventListener('contextmenu',(e)=>{
+      if(e.target&&e.target.closest&&e.target.closest('input,textarea')) return;
+      e.preventDefault();
+    });
     window.addEventListener('keydown',(e)=>{
       if(document.activeElement===this.nameInput) return;
       const k=e.key;
@@ -8321,7 +8599,11 @@ class Game {
   }
   syncTouch(){
     const b={up:0,left:0,right:0};
-    this.pointers.forEach((rec)=>{ if(rec.btn && b[rec.btn]!==undefined) b[rec.btn]=1; });
+    this.pointers.forEach((rec)=>{
+      if(rec.btn && b[rec.btn]!==undefined) b[rec.btn]=1;
+      /* world 4: any held non-interactive region contributes upward thrust */
+      if(rec.env) b.up=1;
+    });
     this.touchState=b;
   }
   /* combined keyboard + multitouch propulsion state */
@@ -8371,6 +8653,10 @@ class Game {
     else if(this.state==='story'){ if(this.cine) this.cine.t=Math.max(this.cine.t,(this.cine.endAt||30)-0.05); }
   }
   onPress(x,y){
+    /* fullscreen toggle button (main menu + pause menu) */
+    if((this.state==='menu'||this.state==='paused')&&hitBtn(this.fsBtn,x,y)){
+      AUDIO.ui(); this.toggleFullscreen(); return;
+    }
     if(this.state==='worldintro'){ this.confirmWorldIntro(); return; }
     if(this.state==='playing'){
       const hp=this.hudPause, hs=this.hudSound;
@@ -8453,7 +8739,7 @@ class Game {
   }
   updateMenuParticles(dt){
     const wi=Math.floor(this.menuT/9)%NW;
-    this.menuWi=wi;
+    if(wi!==this.menuWi){ this.menuWi=wi; this.updateLetterbox(); }
     if(Math.random()<0.3){
       if(wi===0){
         this.menuPs.spawn({x:VW+10,y:rnd(20,220),vx:-rnd(16,40),vy:rnd(4,16),ay:4,
@@ -8549,10 +8835,8 @@ class Game {
       y+=12;
     }
     /* ---- bottom console: objective + controls + start button ---- */
-    const rocket=this.worldIdx===3;
     const ctrl=this.controlsFor(this.worldIdx);
-    const touchH=this.touch?13:0;
-    const btnOff=22+ctrl.length*13+touchH;
+    const btnOff=22+ctrl.length*13;
     const ph=btnOff+24+16;
     const py=VH-12-ph;
     panel(g,VW/2-176,py,352,ph,'rgba(8,12,26,0.82)','#0a0f1c',cfg.accent);
@@ -8561,10 +8845,6 @@ class Game {
     for(let i=0;i<ctrl.length;i++){
       drawTextC(g,ctrl[i],VW/2,cy,1,'#dbe4f5','#0a0f1c');
       cy+=13;
-    }
-    if(this.touch){
-      drawTextC(g,rocket?'USE OS CONTROLES DE TOQUE PARA PROPULSÃO'
-                        :'TOQUE NA TELA PARA SUBIR',VW/2,cy,1,'#93a4c4','#000000');
     }
     const b={x:VW/2-88,y:py+btnOff,w:176,h:24,label:'INICIAR MISSÃO'};
     /* pulsing glow draws the eye to the confirmation button */
@@ -8577,12 +8857,18 @@ class Game {
     g.restore();
     const hov=this.ptr.x>=b.x&&this.ptr.x<=b.x+b.w&&this.ptr.y>=b.y&&this.ptr.y<=b.y+b.h;
     drawBtn(g,b,hov,false);
-    drawTextC(g,'ENTER / ESPAÇO / TOQUE',VW/2,py+btnOff+28,1,'#7286a8','#000000');
+    drawTextC(g,this.touch?'TOQUE PARA COMEÇAR':'ENTER / ESPAÇO / TOQUE',VW/2,py+btnOff+28,1,'#7286a8','#000000');
     g.restore();
   }
   renderTutorial(g){
     const wr=this.wr;
-    const steps=[
+    const steps=this.touch?[
+      ['PASSO 1/5','SEGURE  A  TELA  OU  O  BOTÃO  ↑  PARA  SUBIR','Solte para descer.'],
+      ['PASSO 2/5','SEGURE  O  BOTÃO  ←  PARA  IR  À  ESQUERDA',''],
+      ['PASSO 3/5','SEGURE  O  BOTÃO  →  PARA  IR  À  DIREITA',''],
+      ['PASSO 4/5','SUBA  E  MOVA-SE  AO  MESMO  TEMPO','Um dedo de lado, outro na tela.'],
+      ['PASSO 5/5','MANTENHA  A  ALTITUDE  COM  A  BOMBA','Fique no centro por 5 segundos.']
+    ]:[
       ['PASSO 1/5','SEGURE  W  /  ↑  /  ESPAÇO  PARA  SUBIR','Solte para descer.'],
       ['PASSO 2/5','SEGURE  A  /  ←  PARA  IR  À  ESQUERDA',''],
       ['PASSO 3/5','SEGURE  D  /  →  PARA  IR  À  DIREITA',''],
@@ -8755,19 +9041,46 @@ class Game {
     textCY(g,'PAUSED',VW/2,86,2,'#ffffff','#0a0f1c');
     for(const b of this.buttons) drawBtn(g,b,this.ptr.x>=b.x&&this.ptr.x<=b.x+b.w&&this.ptr.y>=b.y&&this.ptr.y<=b.y+b.h,false);
     if(this.controlsOpen) this.renderControlsOverlay(g);
+    this.renderFsToggle(g);
+  }
+  /* small fullscreen toggle shown on the main menu and the pause menu */
+  renderFsToggle(g){
+    const b=this.fsBtn;
+    if(!b) return;
+    const hov=this.ptr.x>=b.x&&this.ptr.x<=b.x+b.w&&this.ptr.y>=b.y&&this.ptr.y<=b.y+b.h;
+    g.save();
+    g.fillStyle=hov?'rgba(61,77,117,0.95)':'rgba(16,23,42,0.85)';
+    rrPath(g,b.x,b.y,b.w,b.h,5); g.fill();
+    g.strokeStyle=hov?'rgba(125,148,200,0.9)':'rgba(84,101,143,0.7)';
+    g.lineWidth=1;
+    rrPath(g,b.x+0.5,b.y+0.5,b.w-1,b.h-1,5); g.stroke();
+    /* four arrows: outward = enter fullscreen, inward = exit fullscreen */
+    const cx=b.x+b.w/2, cy=b.y+b.h/2;
+    const w=8, h=5;
+    g.strokeStyle=this.isFs?'#ffd24a':'#c3d0ea';
+    g.lineWidth=1.4; g.lineCap='round'; g.lineJoin='round';
+    const cs=[[-1,-1],[1,-1],[-1,1],[1,1]];
+    const back=this.isFs?1:-1;   /* arrowhead barbs point opposite travel */
+    for(let i=0;i<4;i++){
+      const dx=cs[i][0], dy=cs[i][1];
+      const ox=cx+dx*w,  oy=cy+dy*h;        /* outer point */
+      const ix=cx+dx*w*0.3, iy=cy+dy*h*0.3;/* inner point */
+      let ax,ay,bx,by;
+      if(this.isFs){ ax=ox; ay=oy; bx=ix; by=iy; }
+      else         { ax=ix; ay=iy; bx=ox; by=oy; }
+      g.beginPath(); g.moveTo(ax,ay); g.lineTo(bx,by); g.stroke();
+      const hl=2.4;
+      g.beginPath();
+      g.moveTo(bx+back*dx*hl,by); g.lineTo(bx,by); g.lineTo(bx,by+back*dy*hl);
+      g.stroke();
+    }
+    g.restore();
   }
   /* control reference shown from the pause menu (never during gameplay) */
   renderControlsOverlay(g){
     g.fillStyle='rgba(4,7,16,0.55)'; g.fillRect(0,0,VW,VH);
     const wr=this.wr;
-    const rocket=!!(wr&&wr.bird.mode==='rocket');
-    const lines=rocket?[
-      'W / ↑ / ESPAÇO — SUBIR',
-      'A / ← — MOVER PARA A ESQUERDA',
-      'D / → — MOVER PARA A DIREITA',
-      'SEGURE AS TECLAS PARA MANTER A PROPULSÃO'
-    ]:['ESPAÇO / W / ↑ — SUBIR'];
-    if(this.touch) lines.push(rocket?'USE OS CONTROLES DE TOQUE NA TELA':'TOQUE NA TELA PARA SUBIR');
+    const lines=this.controlsFor(wr?wr.idx:this.worldIdx);
     const h=44+lines.length*14+34;
     const w=308;
     const x=VW/2-w/2, y=VH/2-h/2;
@@ -8829,8 +9142,14 @@ class Game {
       textCY(g,'HEROI: '+SAVE.name.toUpperCase(),VW/2,212,1,'#8ee05a','#0a0f1c');
     }
     textCY(g,'HIGH SCORE  '+String(SAVE.global).padStart(6,'0'),VW/2,SAVE.name?224:212,1,'#ffd24a','#0a0f1c');
-    textCY(g,'SPACE / CLICK / TAP TO FLAP     ESC PAUSE     R RESTART',VW/2,240,1,'#7d8db0','#0a0f1c');
-    textCY(g,'F3 DEBUG     M MUTE',VW/2,252,1,'#55617d','#0a0f1c');
+    if(this.touch){
+      /* no desktop keyboard hints on mobile */
+      textCY(g,'TOQUE NA TELA PARA VOAR',VW/2,244,1,'#7d8db0','#0a0f1c');
+    }else{
+      textCY(g,'SPACE / CLICK / TAP TO FLAP     ESC PAUSE     R RESTART',VW/2,240,1,'#7d8db0','#0a0f1c');
+      textCY(g,'F3 DEBUG     M MUTE',VW/2,252,1,'#55617d','#0a0f1c');
+    }
+    this.renderFsToggle(g);
   }
   renderWorldSelect(g){
     const bd=this.getBackdrop(0);
@@ -8885,14 +9204,14 @@ class Game {
     const bd=this.getBackdrop(2);
     bd.draw(g,this.menuT*24,this.menuT,0);
     g.fillStyle='rgba(6,9,20,0.78)'; g.fillRect(0,0,VW,VH);
-    panel(g,60,30,VW-120,208,'#141c30','#0a0f1c','#3d4d75');
-    drawTextC(g,'SETTINGS',VW/2,42,2,'#ffffff','#0a0f1c');
+    panel(g,60,26,VW-120,222,'#141c30','#0a0f1c','#3d4d75');
+    drawTextC(g,'SETTINGS',VW/2,38,2,'#ffffff','#0a0f1c');
     for(const s of this.sliders) s.draw(g);
     for(let i=0;i<this.buttons.length;i++){
       const b=this.buttons[i];
       drawBtn(g,b,this.ptr.x>=b.x&&this.ptr.x<=b.x+b.w&&this.ptr.y>=b.y&&this.ptr.y<=b.y+b.h,false);
     }
-    textCY(g,'M MUTES ALL AUDIO   F3 TOGGLES DEBUG',VW/2,252,1,'#66748f','#0a0f1c');
+    if(!this.touch) textCY(g,'M MUTES ALL AUDIO   F3 TOGGLES DEBUG',VW/2,256,1,'#66748f','#0a0f1c');
   }
   renderNameEntry(g){
     const bd=this.getBackdrop(0);
