@@ -884,8 +884,11 @@ function ell(g,cx,cy,rx,ry,col){
 }
 /* rounded rectangle path helper */
 function rrPath(g,x,y,w,h,r){
-  r=Math.min(r,w/2,h/2);
   g.beginPath();
+  /* degenerate rectangles leave an empty path so the caller's fill()
+     is a no-op instead of throwing on a negative arc radius */
+  if(w<=0||h<=0) return;
+  r=Math.max(0,Math.min(r,w/2,h/2));
   g.moveTo(x+r,y);
   g.arcTo(x+w,y,x+w,y+h,r);
   g.arcTo(x+w,y+h,x,y+h,r);
@@ -4704,6 +4707,8 @@ class WorldRuntime {
     this.hqT=0;
     this.tutorial=false;
     this.tutStep=0; this.tutT=0; this.tutHold=0; this.tutDone=0;
+    /* frozen = world introduction screen: environment animates, simulation paused */
+    this.frozen=false;
     if(idx===3) this.bird.setMode('rocket');
   }
   reset(){
@@ -4716,7 +4721,7 @@ class WorldRuntime {
     this.spawnCursor=VW+150;
     this.phase='run'; this.portal=null; this.deathT=0; this.state='play';
     this.flash=0; this.shake=0; this.shakeT=0; this.foreshadow=0;
-    this.hq=null; this.hqT=0;
+    this.hq=null; this.hqT=0; this.frozen=false;
     this.tutStep=0; this.tutT=0; this.tutHold=0; this.tutDone=0;
     this.gen=new ObstacleGenerator(this.idx,(this.seed=(Math.random()*4294967295)>>>0)||7);
   }
@@ -4802,6 +4807,7 @@ class WorldRuntime {
   }
 
   update(dt){
+    if(this.frozen) return; /* world introduction: simulation fully paused */
     this.dtAcc=dt;
     this.envT+=dt;
     this.ps.throttle = SAVE.settings.reduced ? 0.4 : 1;
@@ -4892,6 +4898,26 @@ class WorldRuntime {
     this.emitAmbient(dt);
     this.ps.update(dt,0);
     this.checkDeath();
+  }
+  /* World introduction: the environment keeps breathing (backdrop, ambient
+     particles, bird hovering) while the simulation stays completely paused —
+     no timer, no camera scroll, no hazards, no collision. */
+  updateIntro(dt){
+    this.envT+=dt;
+    this.ps.throttle = SAVE.settings.reduced ? 0.4 : 1;
+    this.emitAmbient(dt);
+    this.ps.update(dt,0);
+    const b=this.bird;
+    b.wing+=dt*7.5;
+    b.blinkT-=dt;
+    if(b.blinkT<=0){ b.blink=0.13; b.blinkT=rnd(2.4,5.6); }
+    if(b.blink>0) b.blink-=dt;
+    b.y=VH*0.41+Math.sin(this.envT*2.1)*4;
+    b.rot=Math.sin(this.envT*2.1+1.2)*0.07;
+    if(b.mode==='rocket'){
+      b.jetT+=dt;
+      b.bombAng=Math.sin(this.envT*1.7)*0.06;
+    }
   }
   /* five-step propulsion drill; no hazards, no timer pressure */
   updateTutorial(dt){
@@ -5626,12 +5652,16 @@ class Cine {
     if(!l || this.boxA<0.02) return;
     const x=14, y=VH-58, w=VW-28, h=46;
     g.globalAlpha=this.boxA;
-    /* translucent rounded dialogue panel */
+    /* translucent rounded dialogue panel — soft gradient so the scene
+       stays visible behind the subtitles */
     g.save();
     g.shadowColor='rgba(0,0,0,0.5)';
     g.shadowBlur=12;
     g.shadowOffsetY=3;
-    g.fillStyle='rgba(7,10,22,0.92)';
+    const bg=g.createLinearGradient(0,y,0,y+h);
+    bg.addColorStop(0,'rgba(7,10,22,0.62)');
+    bg.addColorStop(1,'rgba(7,10,22,0.88)');
+    g.fillStyle=bg;
     rrPath(g,x,y,w,h,9);
     g.fill();
     g.restore();
@@ -7826,7 +7856,11 @@ class Game {
     this.touch=('ontouchstart' in window)||(navigator.maxTouchPoints>0);
     this.cine=null;
     this.eggs=new EasterEggManager(this);
-    this.storyText=null; this.storyT=0;
+    /* world-introduction lifecycle: introOut>0 runs the 0.42s fade-out
+       transition into active gameplay; controlsOpen = pause-menu review */
+    this.introOut=0;
+    this.controlsOpen=false;
+    this.ctrlBtn=null;
     this.nameError=0;
     this.resultsT=0;
     this.eggT=0;
@@ -7985,7 +8019,7 @@ class Game {
     this.buttons.push({x:VW/2-60,y:216,w:120,h:20,label:'BACK',act:()=>{ AUDIO.uiBack(); this.setState('menu'); }});
   }
   buildGameOver(){
-    this.buttons.push({x:VW/2-140,y:176,w:132,h:22,label:'RETRY',act:()=>this.startWorld(this.worldIdx)});
+    this.buttons.push({x:VW/2-140,y:176,w:132,h:22,label:'RETRY',act:()=>this.startWorld(this.worldIdx,true)});
     this.buttons.push({x:VW/2+8,y:176,w:132,h:22,label:'WORLDS',act:()=>{ AUDIO.uiBack(); this.setState('worldselect'); }});
     this.buttons.push({x:VW/2-70,y:204,w:140,h:20,label:'MAIN MENU',act:()=>{ AUDIO.uiBack(); this.setState('menu'); }});
   }
@@ -8007,9 +8041,11 @@ class Game {
     this.buttons.push({x:VW/2-70,y:246,w:140,h:20,label:'RESULTS',act:()=>{ AUDIO.uiBack(); this.setState('results'); }});
   }
   buildPaused(){
-    this.buttons.push({x:VW/2-70,y:112,w:140,h:22,label:'RESUME',act:()=>{ AUDIO.ui(); this.setState('playing'); }});
-    this.buttons.push({x:VW/2-70,y:140,w:140,h:22,label:'RESTART',act:()=>{ AUDIO.ui(); this.startWorld(this.worldIdx); }});
-    this.buttons.push({x:VW/2-70,y:168,w:140,h:22,label:'MAIN MENU',act:()=>{ AUDIO.uiBack(); this.setState('menu'); }});
+    this.controlsOpen=false; this.ctrlBtn=null;
+    this.buttons.push({x:VW/2-70,y:102,w:140,h:22,label:'RESUME',act:()=>{ AUDIO.ui(); this.setState('playing'); }});
+    this.buttons.push({x:VW/2-70,y:128,w:140,h:22,label:'CONTROLES',act:()=>{ AUDIO.ui(); this.controlsOpen=true; }});
+    this.buttons.push({x:VW/2-70,y:154,w:140,h:22,label:'RESTART',act:()=>{ AUDIO.ui(); this.startWorld(this.worldIdx,true); }});
+    this.buttons.push({x:VW/2-70,y:180,w:140,h:22,label:'MAIN MENU',act:()=>{ AUDIO.uiBack(); this.setState('menu'); }});
   }
 
   beginCampaign(fromWorld){
@@ -8049,24 +8085,63 @@ class Game {
     else { this.launchCampaign(world); }
   }
 
-  startWorld(idx){
+  startWorld(idx, skipIntro){
     this.worldIdx=clamp(idx,0,NW-1);
     this.wr=new WorldRuntime(this,this.worldIdx);
-    this.setState('playing');
-    this.fade=1; this.fadeDir=-1;
+    this.introOut=0;
+    this.controlsOpen=false; this.ctrlBtn=null;
+    this.hintT=0;
     AUDIO.init(); AUDIO.resume();
     AUDIO.startAmbience(this.ambienceFor(this.worldIdx));
     AUDIO.music.play(WORLDS[this.worldIdx].music);
-    this.hintT=2.6;
-    this.storyText=this.introFor(this.worldIdx);
-    this.storyT=0;
+    this.fade=1; this.fadeDir=-1;
+    if(skipIntro){
+      /* retry / restart: jump straight into the mission */
+      this.setState('playing');
+    } else {
+      /* world introduction: animated environment, simulation paused */
+      this.wr.frozen=true;
+      this.setState('worldintro');
+    }
+  }
+  /* INICIAR MISSÃO — begins the 0.42s fade-out transition. The confirming
+     input is consumed here so it can never leak into gameplay as a flap or
+     rocket thrust. */
+  confirmWorldIntro(){
+    if(this.state!=='worldintro' || this.introOut>0) return;
+    AUDIO.ui();
+    this.introOut=1e-4;
+    this.keys.clear();
+    this.touchState={up:0,left:0,right:0};
+    this.ptr.down=false;
+  }
+  /* transition finished: hand control to the player */
+  beginGameplay(){
+    this.introOut=0;
+    if(this.wr) this.wr.frozen=false;
+    this.setState('playing');
+    this.keys.clear();
+    this.touchState={up:0,left:0,right:0};
+    this.hintT=0;
   }
   ambienceFor(i){ return i===0?null:(i===1?'rain':(i===2?'fire':'industrial')); }
   introFor(i){
+    if(i===0) return ['O sol nascia dourado sobre as colinas esmeraldas.','Bird planava leve, celebrando a liberdade.','Mas o vento trazia um presságio distante.'];
     if(i===1) return ['O céu escureceu. Os rios transbordaram.','A natureza parecia ter perdido o controle.','Bird precisava continuar voando.'];
     if(i===2) return ['As montanhas começaram a tremer.','A terra que Bird conhecia estava sendo consumida pelo fogo.'];
     if(i===3) return ['O coração da máquina alienígena.','Chegue ao quartel-general com a bomba.'];
     return null;
+  }
+  objectiveFor(i){
+    if(i===3) return 'ENTREGUE A BOMBA NO QUARTEL-GENERAL ALIENÍGENA';
+    return 'SOBREVIVA '+WORLDS[i].dur+'S E ALCANCE O PORTAL';
+  }
+  controlsFor(i){
+    if(i===3) return ['W / ↑ / ESPAÇO — SUBIR',
+                      'A / ← — MOVER PARA A ESQUERDA',
+                      'D / → — MOVER PARA A DIREITA',
+                      'SEGURE AS TECLAS PARA MANTER A PROPULSÃO'];
+    return ['ESPAÇO / W / ↑ — SUBIR'];
   }
   startTutorial(){
     this.worldIdx=3;
@@ -8079,7 +8154,6 @@ class Game {
     AUDIO.startAmbience(null);
     AUDIO.music.play('tutorial');
     this.hintT=0;
-    this.storyText=null;
   }
   onWorldComplete(wr){
     const res={world:wr.idx,score:wr.score,time:wr.time,coins:wr.coinCount,passed:wr.passedCount};
@@ -8212,7 +8286,16 @@ class Game {
       if(k==='m'||k==='M'){ this.toggleMute(); return; }
       if(k==='r'||k==='R'){
         if(this.state==='playing'||this.state==='paused'||this.state==='gameover'){
-          AUDIO.init(); this.startWorld(this.worldIdx);
+          AUDIO.init(); this.startWorld(this.worldIdx,true);
+        }
+        return;
+      }
+      /* world introduction: Enter / Space / flap keys confirm the mission.
+         The key is consumed here so it never reaches gameplay as input. */
+      if(this.state==='worldintro'){
+        if(k==='Enter'||k===' '||k==='Spacebar'||k==='w'||k==='W'||k==='ArrowUp'){
+          e.preventDefault(); AUDIO.init(); AUDIO.resume();
+          this.confirmWorldIntro();
         }
         return;
       }
@@ -8258,11 +8341,12 @@ class Game {
     if(this.state==='playing'){
       if(this.wr && this.wr.bird.mode==='flap') this.wr.bird.flap();
     } else if(this.state==='paused'){
-      this.setState('playing');
+      if(this.controlsOpen){ this.controlsOpen=false; AUDIO.ui(); }
+      else this.setState('playing');
     } else if(this.state==='menu'){
       this.beginCampaign(0);
     } else if(this.state==='gameover'){
-      this.startWorld(this.worldIdx);
+      this.startWorld(this.worldIdx,true);
     } else if(this.state==='worldclear'){
       this.startWorld(this.worldIdx+1);
     } else if(this.state==='results'){
@@ -8277,17 +8361,26 @@ class Game {
   }
   onEscape(){
     if(this.state==='playing') this.setState('paused');
-    else if(this.state==='paused') this.setState('playing');
+    else if(this.state==='paused'){
+      if(this.controlsOpen){ this.controlsOpen=false; AUDIO.ui(); }
+      else this.setState('playing');
+    }
     else if(this.state==='settings'||this.state==='worldselect') this.setState('menu');
     else if(this.state==='gameover') this.setState('menu');
     else if(this.state==='results'||this.state==='egg') this.setState('menu');
     else if(this.state==='story'){ if(this.cine) this.cine.t=Math.max(this.cine.t,(this.cine.endAt||30)-0.05); }
   }
   onPress(x,y){
+    if(this.state==='worldintro'){ this.confirmWorldIntro(); return; }
     if(this.state==='playing'){
       const hp=this.hudPause, hs=this.hudSound;
       if(hp&&x>=hp.x&&x<=hp.x+hp.w&&y>=hp.y&&y<=hp.y+hp.h){ AUDIO.ui(); this.setState('paused'); return; }
       if(hs&&x>=hs.x&&x<=hs.x+hs.w&&y>=hs.y&&y<=hs.y+hs.h){ this.toggleMute(); return; }
+    }
+    if(this.state==='paused'&&this.controlsOpen){
+      const b=this.ctrlBtn;
+      if(b&&hitBtn(b,x,y)){ this.controlsOpen=false; AUDIO.ui(); }
+      return;
     }
     for(let i=0;i<this.buttons.length;i++){
       const b=this.buttons[i];
@@ -8320,8 +8413,6 @@ class Game {
         AUDIO.thrustOff();
       }
       if(wr) wr.update(dt);
-      if(this.hintT>0) this.hintT-=dt;
-      if(this.storyText){ this.storyT+=dt; if(this.storyT>9.5) this.storyText=null; }
       if(wr && wr.state==='dying'){
         this.overT+=dt;
         if(this.overT>1.5){
@@ -8331,6 +8422,13 @@ class Game {
           AUDIO.stopAmbience(); AUDIO.thrustOff(); AUDIO.music.stop(); AUDIO.defeat();
           this.setState('gameover');
         }
+      }
+    } else if(this.state==='worldintro'){
+      /* introduction screen: environment animates, simulation stays paused */
+      if(this.wr) this.wr.updateIntro(dt);
+      if(this.introOut>0){
+        this.introOut+=dt;
+        if(this.introOut>=0.42) this.beginGameplay();
       }
     } else if(this.state==='story'){
       if(this.cine) this.cine.update(dt);
@@ -8384,6 +8482,7 @@ class Game {
     g.imageSmoothingEnabled=true;
     switch(this.state){
       case 'menu': this.renderMenu(g); break;
+      case 'worldintro': this.renderWorldIntro(g); break;
       case 'worldselect': this.renderWorldSelect(g); break;
       case 'settings': this.renderSettings(g); break;
       case 'nameentry': this.renderNameEntry(g); break;
@@ -8407,32 +8506,79 @@ class Game {
     wr.render(g);
     this.renderHUD(g);
     if(wr.tutorial) this.renderTutorial(g);
-    if(this.storyText && this.state==='playing') this.renderStoryOverlay(g);
     if(this.touch && wr.bird.mode==='rocket' && this.state==='playing') this.renderTouchPads(g);
     else this.touchBtns=[];
     if(this.state==='paused') this.renderPaused(g);
-    if(this.hintT>0 && this.state==='playing' && !wr.tutorial){
-      g.globalAlpha=clamp(this.hintT,0,1)*0.9;
-      textCY(g, wr.bird.mode==='rocket'
-        ? 'W / UP = SUBIR    A / D = MOVER    SEGURE PARA PROPULSÃO'
-        : 'TAP / SPACE TO FLAP', VW/2, VH-26, 1, '#ffffff', '#000000');
-      g.globalAlpha=1;
-    }
   }
-  renderStoryOverlay(g){
-    const t=this.storyT;
-    const a=clamp(t/0.6,0,1)*clamp((9.5-t)/1.2,0,1);
-    if(a<=0) return;
-    g.globalAlpha=a*0.72;
-    g.fillStyle='#05070f'; g.fillRect(0,VH-64,VW,64);
+  /* ---- WORLD INTRODUCTION ------------------------------------------------
+     Title + narrative + objective + controls over the live, animated world.
+     The simulation is paused (WorldRuntime.frozen); the whole overlay fades
+     out over 0.42s when the player confirms, then gameplay begins. */
+  renderWorldIntro(g){
+    const wr=this.wr;
+    if(!wr){ this.setState('menu'); return; }
+    wr.render(g);
+    const cfg=wr.cfg;
+    const a=this.introOut>0?clamp(1-this.introOut/0.42,0,1):1;
+    if(a<=0.01) return;
+    g.save();
     g.globalAlpha=a;
-    g.fillStyle='#ffd24a'; g.fillRect(0,VH-64,VW,1);
-    let y=VH-56;
-    for(let i=0;i<this.storyText.length;i++){
-      drawTextWrapC(g,this.storyText[i],VW/2,y,VW-40,1,'#e8eefc','#0a0f1c',11);
+    /* soft scrims: readable text, clear middle so the world stays visible */
+    let gr=g.createLinearGradient(0,0,0,96);
+    gr.addColorStop(0,'rgba(4,7,16,0.80)');
+    gr.addColorStop(0.65,'rgba(4,7,16,0.32)');
+    gr.addColorStop(1,'rgba(4,7,16,0)');
+    g.fillStyle=gr; g.fillRect(0,0,VW,96);
+    gr=g.createLinearGradient(0,VH-130,0,VH);
+    gr.addColorStop(0,'rgba(4,7,16,0)');
+    gr.addColorStop(0.5,'rgba(4,7,16,0.40)');
+    gr.addColorStop(1,'rgba(4,7,16,0.85)');
+    g.fillStyle=gr; g.fillRect(0,VH-130,VW,130);
+    /* ---- title block ---- */
+    drawTextC(g,cfg.tag,VW/2,12,1,cfg.accent,'#000000');
+    drawTextC(g,cfg.name,VW/2,24,2,'#ffffff','#0a0f1c');
+    g.globalAlpha=a*0.85;
+    g.fillStyle=cfg.accent;
+    rrPath(g,VW/2-34,46,68,2,1); g.fill();
+    g.globalAlpha=a;
+    /* ---- narrative: cinematic lines, no panel ---- */
+    const lines=this.introFor(this.worldIdx)||[];
+    let y=56;
+    for(let i=0;i<lines.length;i++){
+      drawTextWrapC(g,lines[i],VW/2,y,VW-110,1,'#dce6f8','#0a0f1c',11);
       y+=12;
     }
-    g.globalAlpha=1;
+    /* ---- bottom console: objective + controls + start button ---- */
+    const rocket=this.worldIdx===3;
+    const ctrl=this.controlsFor(this.worldIdx);
+    const touchH=this.touch?13:0;
+    const btnOff=22+ctrl.length*13+touchH;
+    const ph=btnOff+24+16;
+    const py=VH-12-ph;
+    panel(g,VW/2-176,py,352,ph,'rgba(8,12,26,0.82)','#0a0f1c',cfg.accent);
+    drawTextC(g,'MISSÃO: '+this.objectiveFor(this.worldIdx),VW/2,py+8,1,cfg.accent,'#000000');
+    let cy=py+24;
+    for(let i=0;i<ctrl.length;i++){
+      drawTextC(g,ctrl[i],VW/2,cy,1,'#dbe4f5','#0a0f1c');
+      cy+=13;
+    }
+    if(this.touch){
+      drawTextC(g,rocket?'USE OS CONTROLES DE TOQUE PARA PROPULSÃO'
+                        :'TOQUE NA TELA PARA SUBIR',VW/2,cy,1,'#93a4c4','#000000');
+    }
+    const b={x:VW/2-88,y:py+btnOff,w:176,h:24,label:'INICIAR MISSÃO'};
+    /* pulsing glow draws the eye to the confirmation button */
+    const pulse=0.5+0.5*Math.sin(this.menuT*3.4);
+    g.save();
+    g.globalAlpha=a*(0.20+0.18*pulse);
+    g.shadowColor=cfg.accent; g.shadowBlur=12;
+    g.fillStyle=cfg.accent;
+    rrPath(g,b.x,b.y,b.w,b.h,8); g.fill();
+    g.restore();
+    const hov=this.ptr.x>=b.x&&this.ptr.x<=b.x+b.w&&this.ptr.y>=b.y&&this.ptr.y<=b.y+b.h;
+    drawBtn(g,b,hov,false);
+    drawTextC(g,'ENTER / ESPAÇO / TOQUE',VW/2,py+btnOff+28,1,'#7286a8','#000000');
+    g.restore();
   }
   renderTutorial(g){
     const wr=this.wr;
@@ -8476,8 +8622,8 @@ class Game {
       const on=!!act[b.id];
       const cx=b.x, cy=b.y, r=b.r;
       g.save();
-      /* outer ring */
-      g.globalAlpha=on?0.95:0.55;
+      /* outer ring — kept translucent so ground-level hazards stay visible */
+      g.globalAlpha=on?0.95:0.42;
       const rg=g.createRadialGradient(cx,cy-r*0.3,r*0.2,cx,cy,r);
       if(on){ rg.addColorStop(0,'rgba(90,130,200,0.95)'); rg.addColorStop(1,'rgba(40,60,110,0.95)'); }
       else  { rg.addColorStop(0,'rgba(40,55,90,0.75)');  rg.addColorStop(1,'rgba(20,30,55,0.75)'); }
@@ -8605,9 +8751,36 @@ class Game {
   }
   renderPaused(g){
     g.fillStyle='rgba(4,7,16,0.72)'; g.fillRect(0,0,VW,VH);
-    panel(g,VW/2-110,64,220,142,'#141c30','#0a0f1c','#3d4d75');
+    panel(g,VW/2-110,64,220,146,'#141c30','#0a0f1c','#3d4d75');
     textCY(g,'PAUSED',VW/2,86,2,'#ffffff','#0a0f1c');
     for(const b of this.buttons) drawBtn(g,b,this.ptr.x>=b.x&&this.ptr.x<=b.x+b.w&&this.ptr.y>=b.y&&this.ptr.y<=b.y+b.h,false);
+    if(this.controlsOpen) this.renderControlsOverlay(g);
+  }
+  /* control reference shown from the pause menu (never during gameplay) */
+  renderControlsOverlay(g){
+    g.fillStyle='rgba(4,7,16,0.55)'; g.fillRect(0,0,VW,VH);
+    const wr=this.wr;
+    const rocket=!!(wr&&wr.bird.mode==='rocket');
+    const lines=rocket?[
+      'W / ↑ / ESPAÇO — SUBIR',
+      'A / ← — MOVER PARA A ESQUERDA',
+      'D / → — MOVER PARA A DIREITA',
+      'SEGURE AS TECLAS PARA MANTER A PROPULSÃO'
+    ]:['ESPAÇO / W / ↑ — SUBIR'];
+    if(this.touch) lines.push(rocket?'USE OS CONTROLES DE TOQUE NA TELA':'TOQUE NA TELA PARA SUBIR');
+    const h=44+lines.length*14+34;
+    const w=308;
+    const x=VW/2-w/2, y=VH/2-h/2;
+    panel(g,x,y,w,h,'#141c30','#0a0f1c','#7de8ff');
+    textCY(g,'CONTROLES',VW/2,y+18,1.4,'#7de8ff','#0a0f1c');
+    let ly=y+34;
+    for(const L of lines){
+      drawTextC(g,L,VW/2,ly,1,'#dbe4f5','#0a0f1c');
+      ly+=14;
+    }
+    const b={x:VW/2-60,y:y+h-30,w:120,h:22,label:'VOLTAR'};
+    this.ctrlBtn=b;
+    drawBtn(g,b,this.ptr.x>=b.x&&this.ptr.x<=b.x+b.w&&this.ptr.y>=b.y&&this.ptr.y<=b.y+b.h,false);
   }
   renderMenu(g){
     const wi=this.menuWi===undefined?0:this.menuWi;
@@ -9030,7 +9203,7 @@ GAME.setState('menu');
   }
   if(q.has('world')){
     const n=parseInt(q.get('world'),10);
-    if(!isNaN(n)) GAME.startWorld(clamp(n,0,NW-1));
+    if(!isNaN(n)) GAME.startWorld(clamp(n,0,NW-1), q.has('skipintro'));
   }
   if(q.has('ghost')) window.__ghost=true;
 })();
